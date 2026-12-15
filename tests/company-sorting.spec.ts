@@ -51,8 +51,10 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole("link", { name: "企業情報", exact: true })).toBeVisible();
     await expect(page).toHaveTitle("企業情報 | Career Base");
     await expect(page.locator(".reorder-handle")).toHaveCount(0);
-    await expect(page.locator(".company-list-name")).toHaveText(["そらデザイン", "みなと電機", "青葉テック"]);
     const sort = page.getByRole("combobox", { name: "企業の並び順", exact: true });
+    await expect(sort).toHaveValue("upcoming");
+    await sort.selectOption("default");
+    await expect(page.locator(".company-list-name")).toHaveText(["そらデザイン", "みなと電機", "青葉テック"]);
     await sort.selectOption("deadline");
     await expect(page.locator(".company-list-name")).toHaveText(["そらデザイン", "青葉テック", "みなと電機"]);
     await page.getByRole("combobox", { name: "青葉テックの選考状況", exact: true }).selectOption("選考中");

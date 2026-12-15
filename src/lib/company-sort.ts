@@ -1,6 +1,6 @@
 import { interestLevels, type Company } from "@/types";
 
-export type CompanySortOrder = "default" | "deadline" | "interest";
+export type CompanySortOrder = "default" | "deadline" | "interest" | "upcoming";
 export function companyInterestScore(level: Company["interestLevel"]): number {
   const index = interestLevels.indexOf(level);
   return index < 0 ? 0 : interestLevels.length - 1 - index;
@@ -15,11 +15,21 @@ function companyNameKey(name: string): string {
     .replace(/[ァ-ヶ]/gu, (character) => String.fromCharCode(character.charCodeAt(0) - 0x60));
 }
 
-export function sortCompanies(companies: Company[], order: CompanySortOrder): Company[] {
+function nextCompanyDate(company: Company, today: string): string {
+  return [company.entryDeadline, company.nextSelectionDate]
+    .filter((date): date is string => Boolean(date && date >= today))
+    .sort()[0] ?? "9999-12-31";
+}
+
+export function sortCompanies(companies: Company[], order: CompanySortOrder, today = ""): Company[] {
   return [...companies].sort((a, b) => {
     if (order === "interest") {
       const interestOrder = companyInterestScore(b.interestLevel) - companyInterestScore(a.interestLevel);
       if (interestOrder) return interestOrder;
+    }
+    if (order === "upcoming") {
+      const dateOrder = nextCompanyDate(a, today).localeCompare(nextCompanyDate(b, today));
+      if (dateOrder) return dateOrder;
     }
     if (order === "deadline") {
       const deadlineOrder = (a.entryDeadline || "9999-12-31").localeCompare(b.entryDeadline || "9999-12-31");

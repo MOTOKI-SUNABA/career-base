@@ -7,7 +7,7 @@ import { CompanyForm } from "./company-form";
 import { useCompanyWorkspace } from "@/hooks/use-company-workspace";
 import { useCloudSync } from "./cloud-sync-provider";
 import { STORAGE_RESTORED_EVENT } from "@/lib/cloud-sync";
-import { formatDate, todayKey } from "@/lib/date";
+import { formatDate, toDateKey } from "@/lib/date";
 import { companyInterestScore, sortCompanies, type CompanySortOrder } from "@/lib/company-sort";
 import type { Company, CompanyList } from "@/types";
 import { interestLevels, selectionStatuses } from "@/types";
@@ -48,6 +48,17 @@ function SelectionStatusBadge({ status, onChange, label, disabled }: { status: k
 
 const ALL = "__all";
 const UNFILED = "__unfiled";
+const COMPANY_TARGET = 30;
+const COMPANY_DATE_FIELDS = [
+  { key: "entryDeadline", label: "エントリー締切", shortLabel: "締切" },
+  { key: "nextSelectionDate", label: "次回選考", shortLabel: "次回選考" },
+] as const;
+
+function shortDate(value: string) {
+  const [, month, day] = value.split("-");
+  return `${Number(month)}/${Number(day)}`;
+}
+
 type Dialog = { kind: "add" } | { kind: "detail" | "edit" | "list-settings" | "list-delete"; id: string } | { kind: "new-list" } | { kind: "move" | "bulk-delete"; ids: string[] } | null;
 
 export function CareerPage() {
@@ -56,18 +67,28 @@ export function CareerPage() {
   const [activeList, setActiveList] = useState(ALL);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("すべて");
-  const [sortOrder, setSortOrder] = useState<CompanySortOrder>("default");
+  const [interest, setInterest] = useState("すべて");
+  const [sortOrder, setSortOrder] = useState<CompanySortOrder>("upcoming");
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<Dialog>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const ready = hydrated && !cloud.loading;
+  const now = new Date();
+  const today = toDateKey(now);
+  const weekEnd = toDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6));
+  const upcoming = companies.flatMap((company) => COMPANY_DATE_FIELDS.flatMap((field) => {
+    const date = company[field.key];
+    return date && date >= today && date <= weekEnd ? [{ company, date, ...field }] : [];
+  })).sort((a, b) => a.date.localeCompare(b.date));
   const knownListIds = useMemo(() => new Set(lists.map((list) => list.id)), [lists]);
   const membership = (company: Company) => company.listId && knownListIds.has(company.listId) ? company.listId : UNFILED;
   const activeName = activeList === ALL ? "すべて" : activeList === UNFILED ? "未分類" : lists.find((list) => list.id === activeList)?.name ?? "すべて";
   const filtered = sortCompanies(companies.filter((company) => (activeList === ALL || membership(company) === activeList)
-    && company.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) && (status === "すべて" || company.selectionStatus === status)), sortOrder);
+    && company.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    && (status === "すべて" || company.selectionStatus === status)
+    && (interest === "すべて" || company.interestLevel === interest)), sortOrder, today);
   const selectedVisible = filtered.filter((company) => checked.has(company.id));
   const company = dialog && "id" in dialog && ["detail", "edit"].includes(dialog.kind) ? companies.find((company) => company.id === dialog.id) : undefined;
   const currentList = dialog && "id" in dialog && dialog.kind.startsWith("list-") ? lists.find((list) => list.id === dialog.id) : undefined;
@@ -167,13 +188,45 @@ export function CareerPage() {
   }
 
   function cells(value: Company) {
-    const date = companyListDate(value);
-    return <><span className="company-name-group"><InterestPicker company={value} onChange={selecting ? undefined : (level) => changeInterestLevel(value.id, level)} disabled={!ready} />{selecting ? <span className="company-list-name" title={value.name}>{value.name}</span> : <button type="button" className="company-list-name company-detail-open" title={value.name} aria-haspopup="dialog" disabled={!ready}>{value.name}</button>}</span><span className="company-list-status"><SelectionStatusBadge status={value.selectionStatus} onChange={selecting ? undefined : (status) => changeSelectionStatus(value.id, status)} label={`${value.name}の選考状況`} disabled={!ready} /></span><span className="company-list-date">{date ? <>{date.label} <time dateTime={date.value}>{formatDate(date.value)}</time></> : null}</span>{!selecting && <ChevronRight size={16} className="company-list-arrow" aria-hidden="true" />}</>;
+    return <>
+      {selecting ? <span className="company-list-name" title={value.name}>{value.name}</span> : (
+        <button type="button" className="company-list-name company-detail-open" title={value.name} aria-haspopup="dialog" disabled={!ready}>{value.name}</button>
+      )}
+      <span className="company-list-status">
+        <SelectionStatusBadge status={value.selectionStatus} onChange={selecting ? undefined : (status) => changeSelectionStatus(value.id, status)} label={`${value.name}の選考状況`} disabled={!ready} />
+      </span>
+      <span className="company-list-interest">
+        <span className="company-interest-label" aria-hidden="true">志望度 </span>
+        <InterestPicker company={value} onChange={selecting ? undefined : (level) => changeInterestLevel(value.id, level)} disabled={!ready} />
+      </span>
+      {COMPANY_DATE_FIELDS.map(({ key, label, shortLabel }) => {
+        const date = value[key];
+        const overdue = key === "entryDeadline" && date && date < today;
+        return <span key={key} className={`company-list-date company-date-${key}${overdue ? " is-overdue" : ""}`}>
+          <span className="company-date-label">{shortLabel} </span>
+          {date ? <time dateTime={date} title={`${label} ${date}`}>{shortDate(date)}</time> : <span aria-label="未設定">—</span>}
+          {overdue && <span className="company-date-overdue">期限切れ</span>}
+        </span>;
+      })}
+      {!selecting && <ChevronRight size={16} className="company-list-arrow" aria-hidden="true" />}
+    </>;
   }
 
   return <>
-    <PageHeader title="企業情報" onAdd={ready ? () => openDialog({ kind: "add" }) : undefined} />
+    <PageHeader title="企業情報" description={ready ? `${companies.length}社 / 目安${COMPANY_TARGET}社` : undefined} onAdd={ready ? () => openDialog({ kind: "add" }) : undefined} />
     {cloud.loading && <p className="muted" role="status">保存済みの企業情報を確認しています…</p>}
+    {ready && <section className="career-upcoming" aria-labelledby="career-upcoming-title">
+      <h2 id="career-upcoming-title">直近7日</h2>
+      {upcoming.length ? <ul>{upcoming.map(({ company, date, key, label }) => (
+        <li key={`${company.id}-${key}`}>
+          <button type="button" aria-haspopup="dialog" onClick={() => openDialog({ kind: "detail", id: company.id })}>
+            <time dateTime={date}>{shortDate(date)}</time>
+            <span className="career-upcoming-name">{company.name}</span>
+            <span className="career-upcoming-type">{label}</span>
+          </button>
+        </li>
+      ))}</ul> : <p>直近7日に応募締切・次回選考の予定はありません。</p>}
+    </section>}
     <div className="career-workspace">
       <aside className="career-sidebar" aria-label="企業リスト">
         <div className="career-sidebar-heading"><h2><Folder size={16} />リスト</h2><button type="button" className="secondary-button" aria-label="リスト" title="リストを追加" onClick={() => openDialog({ kind: "new-list" })} disabled={!ready}><Plus size={15} /></button></div>
@@ -187,8 +240,29 @@ export function CareerPage() {
         {![ALL, UNFILED].includes(activeList) && <button type="button" className="career-mobile-list-settings secondary-button" onClick={() => openDialog({ kind: "list-settings", id: activeList })}>このリストの設定</button>}
       </aside>
       <div className="career-main">
-        <div className="toolbar"><label className="search-box"><Search size={18} /><span className="sr-only">企業名を検索</span><input value={query} onChange={(event) => { setQuery(event.target.value); setChecked(new Set()); }} placeholder="企業名を検索" /></label><select value={status} onChange={(event) => { setStatus(event.target.value); setChecked(new Set()); }} aria-label="選考状況で絞り込み"><option>すべて</option>{selectionStatuses.map((value) => <option key={value}>{value}</option>)}</select></div>
-        <div className="career-section-heading"><h2>{activeName}<span>{filtered.length}社</span></h2><div className="company-list-controls"><select aria-label="企業の並び順" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as CompanySortOrder)}><option value="default">デフォルト</option><option value="deadline">締切順</option><option value="interest">志望度順</option></select><button type="button" className="secondary-button" disabled={!ready} aria-pressed={selecting} onClick={() => { setSelecting(!selecting); setChecked(new Set()); setNotice(""); }}><ListFilter size={16} />{selecting ? "完了" : "選択"}</button></div></div>
+        <div className="toolbar career-toolbar">
+          <label className="search-box"><Search size={18} /><span className="sr-only">企業名を検索</span><input value={query} onChange={(event) => { setQuery(event.target.value); setChecked(new Set()); }} placeholder="企業名を検索" /></label>
+          <select value={status} onChange={(event) => { setStatus(event.target.value); setChecked(new Set()); }} aria-label="選考状況で絞り込み">
+            <option value="すべて">選考状況：すべて</option>
+            {selectionStatuses.map((value) => <option key={value}>{value}</option>)}
+          </select>
+          <select value={interest} onChange={(event) => { setInterest(event.target.value); setChecked(new Set()); }} aria-label="志望度で絞り込み">
+            <option value="すべて">志望度：すべて</option>
+            {interestLevels.map((value) => <option key={value}>{value}</option>)}
+          </select>
+        </div>
+        <div className="career-section-heading">
+          <h2>{activeName}<span>{filtered.length}社</span></h2>
+          <div className="company-list-controls">
+            <select aria-label="企業の並び順" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as CompanySortOrder)}>
+              <option value="upcoming">次の予定が近い順</option>
+              <option value="default">企業名順</option>
+              <option value="deadline">応募締切順</option>
+              <option value="interest">志望度順</option>
+            </select>
+            <button type="button" className="secondary-button" disabled={!ready} aria-pressed={selecting} onClick={() => { setSelecting(!selecting); setChecked(new Set()); setNotice(""); }}><ListFilter size={16} />{selecting ? "完了" : "選択"}</button>
+          </div>
+        </div>
         {notice && <p className="career-notice" role="status">{notice}</p>}
         {error && !dialog && <p className="error-message" role="alert">{error}</p>}
         {selecting && <div className="company-bulk-toolbar"><span>{selectedVisible.length}社を選択中</span><div>
@@ -197,7 +271,7 @@ export function CareerPage() {
           <button type="button" className="danger-button" disabled={!selectedVisible.length} onClick={() => openDialog({ kind: "bulk-delete", ids: selectedVisible.map((company) => company.id) })}>企業削除</button>
         </div></div>}
         {filtered.length ? <div className={`company-list-surface${selecting ? " is-selecting" : ""}`}>
-          <div className="company-list-columns" aria-hidden="true"><span>企業名</span><span>選考状況</span><span>日付</span><span /></div>
+          <div className="company-list-columns" aria-hidden="true"><span>企業名</span><span>選考状況</span><span>志望度</span><span>締切</span><span>次回選考</span><span /></div>
           {selecting ? <ul className="company-list company-selection-list" aria-label="企業を選択">{filtered.map((company) => <li key={company.id}><label className={`company-selection-row${checked.has(company.id) ? " checked" : ""}`}><input type="checkbox" className="selection-circle" aria-label={`${company.name}を選択`} checked={checked.has(company.id)} onChange={(event) => { const next = new Set(checked); if (event.target.checked) next.add(company.id); else next.delete(company.id); setChecked(next); }} /><span className="company-selection-content">{cells(company)}</span></label></li>)}</ul> :
             <ul className="company-list" aria-label="企業一覧">{filtered.map((company) => <li key={company.id}><div className="company-list-row" onClick={() => { if (ready) openDialog({ kind: "detail", id: company.id }); }}>{cells(company)}</div></li>)}</ul>}
         </div> : <EmptyState title={companies.length ? "該当する企業はありません" : "企業を登録しましょう"} description="検索条件を変更するか、企業を追加してください。" />}
@@ -232,9 +306,4 @@ export function CareerPage() {
       <div className="company-form-actions"><button type="button" className="secondary-button" onClick={closeDialog}>キャンセル</button><button disabled={!batch.length} className={dialog.kind === "move" ? "primary-button" : "danger-button"}>{dialog.kind === "move" ? "移動する" : "企業を削除する"}</button></div>
     </form></Modal>}
   </>;
-}
-
-function companyListDate(company: Company) {
-  const dates = [...(company.entryDeadline ? [{ label: "締切", value: company.entryDeadline }] : []), ...(company.nextSelectionDate ? [{ label: "次回", value: company.nextSelectionDate }] : [])].sort((a, b) => a.value.localeCompare(b.value));
-  return dates.find((date) => date.value >= todayKey()) ?? dates.at(-1);
 }
