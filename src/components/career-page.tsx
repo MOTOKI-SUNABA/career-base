@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronRight, Folder, ListFilter, MoreHorizontal, Pencil, Plus, Search, Star, Trash2 } from "lucide-react";
+import { ListFilter, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { EmptyState, FormField, Modal, PageHeader, confirmDelete } from "./ui";
 import { CompanyForm } from "./company-form";
 import { useCompanyWorkspace } from "@/hooks/use-company-workspace";
 import { useCloudSync } from "./cloud-sync-provider";
 import { STORAGE_RESTORED_EVENT } from "@/lib/cloud-sync";
 import { formatDate, toDateKey } from "@/lib/date";
-import { companyInterestScore, sortCompanies, type CompanySortOrder } from "@/lib/company-sort";
+import { companyInterestScore } from "@/lib/company-sort";
 import type { Company, CompanyList } from "@/types";
 import { interestLevels, selectionStatuses } from "@/types";
 
@@ -16,7 +16,7 @@ function InterestPicker({ company, onChange, disabled }: { company: Company; onC
   const score = companyInterestScore(company.interestLevel);
   const label = `${company.name}の志望度`;
   return <span className="company-interest" data-interest={score} title={`志望度：${company.interestLevel}`}>
-    <Star size={16} fill={score ? "currentColor" : "none"} aria-hidden="true" /><span aria-hidden="true">{score || "—"}</span>
+    <span aria-hidden="true">{"★".repeat(score) || "—"}</span>
     {onChange ? <select aria-label={label} value={company.interestLevel} disabled={disabled} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onTouchStart={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} onChange={(event) => onChange(event.target.value as Company["interestLevel"])}>
       {interestLevels.map((level) => <option key={level} value={level}>{companyInterestScore(level) ? `${"★".repeat(companyInterestScore(level))} ${level}` : "未設定"}</option>)}
     </select> : <span className="sr-only">{label}：{company.interestLevel}</span>}
@@ -33,30 +33,80 @@ const selectionStatusColors = {
   "辞退": "neutral",
 } as const;
 
+const selectionStatusPalette = {
+  neutral: { backgroundColor: "#edf0ee", color: "#526159" },
+  amber: { backgroundColor: "#fff0c2", color: "#775000" },
+  blue: { backgroundColor: "#e0eefc", color: "#235a8f" },
+  purple: { backgroundColor: "#eee5fa", color: "#694095" },
+  green: { backgroundColor: "#d8efdf", color: "#17613c" },
+  red: { backgroundColor: "#fae5e2", color: "#993d34" },
+} as const;
+
 function SelectionStatusBadge({ status, onChange, label, disabled }: { status: keyof typeof selectionStatusColors; onChange?: (status: Company["selectionStatus"]) => void; label?: string; disabled?: boolean }) {
-  const palette = {
-    neutral: { backgroundColor: "#edf0ee", color: "#526159" },
-    amber: { backgroundColor: "#fff0c2", color: "#775000" },
-    blue: { backgroundColor: "#e0eefc", color: "#235a8f" },
-    purple: { backgroundColor: "#eee5fa", color: "#694095" },
-    green: { backgroundColor: "#d8efdf", color: "#17613c" },
-    red: { backgroundColor: "#fae5e2", color: "#993d34" },
-  };
-  const style = palette[selectionStatusColors[status] ?? "neutral"];
+  const style = selectionStatusPalette[selectionStatusColors[status] ?? "neutral"];
   return onChange ? <select className="badge selection-status selection-status-input" aria-label={label ?? "選考状況を変更"} value={status} disabled={disabled} style={style} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onTouchStart={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} onChange={(event) => onChange(event.target.value as Company["selectionStatus"])}>{selectionStatuses.map((value) => <option key={value} value={value}>{value}</option>)}</select> : <span className="badge selection-status" style={style}>{status}</span>;
 }
 
 const ALL = "__all";
 const UNFILED = "__unfiled";
-const COMPANY_TARGET = 30;
+const CANDIDATE_LIST_NAME = "応募候補";
 const COMPANY_DATE_FIELDS = [
   { key: "entryDeadline", label: "エントリー締切", shortLabel: "締切" },
   { key: "nextSelectionDate", label: "次回選考", shortLabel: "次回選考" },
 ] as const;
+const SECTION_ORDER: Company["selectionStatus"][] = ["選考中", "応募準備中", "イベント参加", "検討中", "合格", "不合格", "辞退"];
 
 function shortDate(value: string) {
   const [, month, day] = value.split("-");
   return `${Number(month)}/${Number(day)}`;
+}
+
+function daysUntil(date: string, today: string) {
+  return Math.round((Date.parse(`${date}T00:00:00`) - Date.parse(`${today}T00:00:00`)) / 86400000);
+}
+
+function remainingLabel(date: string, today: string) {
+  const days = daysUntil(date, today);
+  if (days === 0) return "今日";
+  if (days === 1) return "明日";
+  return days > 0 ? `あと${days}日` : "期限切れ";
+}
+
+type CompanyDate = { date: string; label: string; shortLabel: string };
+
+function nearestCompanyDate(company: Company, today: string): CompanyDate | null {
+  const future = COMPANY_DATE_FIELDS
+    .flatMap((field) => {
+      const date = company[field.key];
+      return date && date >= today ? [{ date, label: field.label, shortLabel: field.shortLabel }] : [];
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (future.length) return future[0];
+  if (company.entryDeadline && company.entryDeadline < today && !["合格", "不合格", "辞退"].includes(company.selectionStatus)) {
+    return { date: company.entryDeadline, label: "エントリー締切", shortLabel: "締切" };
+  }
+  return null;
+}
+
+function nextActionText(company: Company): string | null {
+  const firstLine = (company.companyResearch ?? "").split("\n").map((line) => line.trim()).find((line) => line.startsWith("【次】"));
+  if (firstLine) return firstLine.replace(/^【次】\s*/, "");
+  const fallback = [company.industry, company.desiredRole].filter(Boolean).join(" ・ ");
+  return fallback || null;
+}
+
+const companyNameCollator = new Intl.Collator("ja", { sensitivity: "base", numeric: true });
+
+function sortSectionCompanies(companies: Company[], today: string): Company[] {
+  return [...companies].sort((a, b) => {
+    const aDate = nearestCompanyDate(a, today)?.date ?? "9999-12-31";
+    const bDate = nearestCompanyDate(b, today)?.date ?? "9999-12-31";
+    const dateOrder = aDate.localeCompare(bDate);
+    if (dateOrder) return dateOrder;
+    const interestOrder = companyInterestScore(b.interestLevel) - companyInterestScore(a.interestLevel);
+    if (interestOrder) return interestOrder;
+    return companyNameCollator.compare(a.name, b.name);
+  });
 }
 
 type Dialog = { kind: "add" } | { kind: "detail" | "edit" | "list-settings" | "list-delete"; id: string } | { kind: "new-list" } | { kind: "move" | "bulk-delete"; ids: string[] } | null;
@@ -64,45 +114,56 @@ type Dialog = { kind: "add" } | { kind: "detail" | "edit" | "list-settings" | "l
 export function CareerPage() {
   const { companies, lists, hydrated, update } = useCompanyWorkspace();
   const cloud = useCloudSync();
-  const [activeList, setActiveList] = useState(ALL);
+  const [chosenList, setChosenList] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("すべて");
-  const [interest, setInterest] = useState("すべて");
-  const [sortOrder, setSortOrder] = useState<CompanySortOrder>("upcoming");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<Dialog>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const ready = hydrated && !cloud.loading;
-  const now = new Date();
-  const today = toDateKey(now);
-  const weekEnd = toDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6));
-  const upcoming = companies.flatMap((company) => COMPANY_DATE_FIELDS.flatMap((field) => {
-    const date = company[field.key];
-    return date && date >= today && date <= weekEnd ? [{ company, date, ...field }] : [];
-  })).sort((a, b) => a.date.localeCompare(b.date));
+  const today = toDateKey(new Date());
   const knownListIds = useMemo(() => new Set(lists.map((list) => list.id)), [lists]);
   const membership = (company: Company) => company.listId && knownListIds.has(company.listId) ? company.listId : UNFILED;
+  const candidateList = lists.find((list) => list.name === CANDIDATE_LIST_NAME);
+  const activeList = chosenList ?? candidateList?.id ?? ALL;
   const activeName = activeList === ALL ? "すべて" : activeList === UNFILED ? "未分類" : lists.find((list) => list.id === activeList)?.name ?? "すべて";
-  const filtered = sortCompanies(companies.filter((company) => (activeList === ALL || membership(company) === activeList)
-    && company.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-    && (status === "すべて" || company.selectionStatus === status)
-    && (interest === "すべて" || company.interestLevel === interest)), sortOrder, today);
+  const inList = companies.filter((company) => activeList === ALL || membership(company) === activeList);
+  const filtered = inList.filter((company) => company.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const sections = SECTION_ORDER
+    .map((status) => ({ status, companies: sortSectionCompanies(filtered.filter((company) => company.selectionStatus === status), today) }))
+    .filter((section) => section.companies.length > 0);
+  const heroEntries = inList
+    .flatMap((company) => COMPANY_DATE_FIELDS.flatMap((field) => {
+      const date = company[field.key];
+      return date && date >= today ? [{ company, date, label: field.label }] : [];
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const heroDate = heroEntries[0]?.date;
+  const heroItems = heroDate ? heroEntries.filter((entry) => entry.date === heroDate) : [];
+  const heroLabel = heroItems.length && heroItems.every((entry) => entry.label === heroItems[0].label) ? heroItems[0].label : "締切・次回選考";
+  const unfiledCount = companies.filter((company) => membership(company) === UNFILED).length;
+  const chips = [
+    ...(candidateList ? [{ id: candidateList.id, name: candidateList.name, count: companies.filter((company) => membership(company) === candidateList.id).length }] : []),
+    { id: ALL, name: "すべて", count: companies.length },
+    ...lists.filter((list) => list.id !== candidateList?.id).map((list) => ({ id: list.id, name: list.name, count: companies.filter((company) => membership(company) === list.id).length })),
+    ...(unfiledCount > 0 || activeList === UNFILED ? [{ id: UNFILED, name: "未分類", count: unfiledCount }] : []),
+  ];
   const selectedVisible = filtered.filter((company) => checked.has(company.id));
   const company = dialog && "id" in dialog && ["detail", "edit"].includes(dialog.kind) ? companies.find((company) => company.id === dialog.id) : undefined;
   const currentList = dialog && "id" in dialog && dialog.kind.startsWith("list-") ? lists.find((list) => list.id === dialog.id) : undefined;
   const batch = dialog && "ids" in dialog ? companies.filter((company) => dialog.ids.includes(company.id)) : [];
 
   useEffect(() => {
-    const refresh = () => { setDialog(null); setChecked(new Set()); setSelecting(false); setActiveList(ALL); setError(""); setNotice(""); };
+    const refresh = () => { setDialog(null); setChecked(new Set()); setSelecting(false); setChosenList(null); setQuery(""); setSearchOpen(false); setError(""); setNotice(""); };
     window.addEventListener(STORAGE_RESTORED_EVENT, refresh);
     return () => window.removeEventListener(STORAGE_RESTORED_EVENT, refresh);
   }, []);
 
   function openDialog(value: Dialog) { setError(""); setNotice(""); setDialog(value); }
   function closeDialog() { setDialog(null); setError(""); }
-  function chooseList(id: string) { setActiveList(id); setChecked(new Set()); setNotice(""); }
+  function chooseList(id: string) { setChosenList(id); setChecked(new Set()); setNotice(""); }
   function finish(message: string) { closeDialog(); setChecked(new Set()); setSelecting(false); setNotice(message); }
   function failed() { setError("保存できませんでした。端末の保存領域を確認して再度お試しください。"); }
 
@@ -155,7 +216,7 @@ export function CareerPage() {
     const value: CompanyList = { id: currentList?.id ?? crypto.randomUUID(), name, createdAt: currentList?.createdAt ?? stamp, updatedAt: stamp };
     const saved = update((workspace) => ({ ...workspace, lists: currentList ? workspace.lists.map((list) => list.id === currentList.id ? value : list) : [...workspace.lists, value] }));
     if (!saved) { failed(); return; }
-    setActiveList(value.id); finish(currentList ? "リスト名を変更しました。" : "リストを作成しました。");
+    setChosenList(value.id); finish(currentList ? "リスト名を変更しました。" : "リストを作成しました。");
   }
 
   function deleteList() {
@@ -166,7 +227,7 @@ export function CareerPage() {
       companies: workspace.companies.map((company) => company.listId === currentList.id ? { ...company, listId: undefined, updatedAt: stamp } : company),
     }));
     if (!saved) { failed(); return; }
-    setActiveList(UNFILED); finish("リストを削除し、所属企業を未分類に戻しました。");
+    setChosenList(UNFILED); finish("リストを削除し、所属企業を未分類に戻しました。");
   }
 
   function moveCompanies(event: FormEvent<HTMLFormElement>) {
@@ -187,96 +248,94 @@ export function CareerPage() {
     finish(`${ids.length}社を削除しました。`);
   }
 
-  function cells(value: Company) {
+  function cardContent(value: Company) {
+    const date = nearestCompanyDate(value, today);
+    const nextAction = nextActionText(value);
+    const score = companyInterestScore(value.interestLevel);
     return <>
-      {selecting ? <span className="company-list-name" title={value.name}>{value.name}</span> : (
-        <button type="button" className="company-list-name company-detail-open" title={value.name} aria-haspopup="dialog" disabled={!ready}>{value.name}</button>
-      )}
-      <span className="company-list-status">
-        <SelectionStatusBadge status={value.selectionStatus} onChange={selecting ? undefined : (status) => changeSelectionStatus(value.id, status)} label={`${value.name}の選考状況`} disabled={!ready} />
+      <span className="company-card-main">
+        {selecting
+          ? <span className="company-list-name" title={value.name}>{value.name}</span>
+          : <button type="button" className="company-list-name company-detail-open" title={value.name} aria-haspopup="dialog" disabled={!ready} onClick={(event) => { event.stopPropagation(); openDialog({ kind: "detail", id: value.id }); }}>{value.name}</button>}
+        {nextAction && <span className="company-card-next">{nextAction}</span>}
       </span>
-      <span className="company-list-interest">
-        <span className="company-interest-label" aria-hidden="true">志望度 </span>
-        <InterestPicker company={value} onChange={selecting ? undefined : (level) => changeInterestLevel(value.id, level)} disabled={!ready} />
+      <span className="company-card-side">
+        {date
+          ? <span className={`company-list-date${date.date < today ? " is-overdue" : ""}`}>
+              <span className="company-card-date-label">{date.shortLabel}</span>
+              <time dateTime={date.date} title={`${date.label} ${date.date}`}>{shortDate(date.date)}</time>
+              <span className="company-card-remaining">{remainingLabel(date.date, today)}</span>
+            </span>
+          : <span className="company-list-date" />}
+        {score > 0 && <span className="company-card-stars" title={`志望度：${value.interestLevel}`} aria-label={`志望度 ${value.interestLevel}`}>{"★".repeat(score)}</span>}
       </span>
-      {COMPANY_DATE_FIELDS.map(({ key, label, shortLabel }) => {
-        const date = value[key];
-        const overdue = key === "entryDeadline" && date && date < today;
-        return <span key={key} className={`company-list-date company-date-${key}${overdue ? " is-overdue" : ""}`}>
-          <span className="company-date-label">{shortLabel} </span>
-          {date ? <time dateTime={date} title={`${label} ${date}`}>{shortDate(date)}</time> : <span aria-label="未設定">—</span>}
-          {overdue && <span className="company-date-overdue">期限切れ</span>}
-        </span>;
-      })}
-      {!selecting && <ChevronRight size={16} className="company-list-arrow" aria-hidden="true" />}
     </>;
   }
 
   return <>
-    <PageHeader title="企業情報" description={ready ? `${companies.length}社 / 目安${COMPANY_TARGET}社` : undefined} onAdd={ready ? () => openDialog({ kind: "add" }) : undefined} />
+    <PageHeader title="企業情報" description={ready ? `${activeName}・${inList.length}社` : undefined} onAdd={ready ? () => openDialog({ kind: "add" }) : undefined} />
     {cloud.loading && <p className="muted" role="status">保存済みの企業情報を確認しています…</p>}
-    {ready && <section className="career-upcoming" aria-labelledby="career-upcoming-title">
-      <h2 id="career-upcoming-title">直近7日</h2>
-      {upcoming.length ? <ul>{upcoming.map(({ company, date, key, label }) => (
-        <li key={`${company.id}-${key}`}>
-          <button type="button" aria-haspopup="dialog" onClick={() => openDialog({ kind: "detail", id: company.id })}>
-            <time dateTime={date}>{shortDate(date)}</time>
-            <span className="career-upcoming-name">{company.name}</span>
-            <span className="career-upcoming-type">{label}</span>
-          </button>
-        </li>
-      ))}</ul> : <p>直近7日に応募締切・次回選考の予定はありません。</p>}
-    </section>}
-    <div className="career-workspace">
-      <aside className="career-sidebar" aria-label="企業リスト">
-        <div className="career-sidebar-heading"><h2><Folder size={16} />リスト</h2><button type="button" className="secondary-button" aria-label="リスト" title="リストを追加" onClick={() => openDialog({ kind: "new-list" })} disabled={!ready}><Plus size={15} /></button></div>
-        <label className="career-mobile-list-picker">表示リスト<select value={activeList} onChange={(event) => chooseList(event.target.value)}><option value={ALL}>すべて（{companies.length}）</option><option value={UNFILED}>未分類（{companies.filter((company) => membership(company) === UNFILED).length}）</option>{lists.map((list) => <option value={list.id} key={list.id}>{list.name}（{companies.filter((company) => company.listId === list.id).length}）</option>)}</select></label>
-        <nav className="career-list-nav" aria-label="企業リストの切り替え">
-          {[{ id: ALL, name: "すべて", count: companies.length }, { id: UNFILED, name: "未分類", count: companies.filter((company) => membership(company) === UNFILED).length }, ...lists.map((list) => ({ ...list, count: companies.filter((company) => company.listId === list.id).length }))].map((list) => <div className="career-list-nav-row" key={list.id}>
-            <button type="button" className={`career-list-link${activeList === list.id ? " active" : ""}`} onClick={() => chooseList(list.id)} aria-pressed={activeList === list.id}><span>{list.name}</span><span className="career-list-count">{list.count}</span></button>
-            {![ALL, UNFILED].includes(list.id) && <button type="button" className="career-list-settings" aria-label={`${list.name}の設定`} onClick={() => openDialog({ kind: "list-settings", id: list.id })}><MoreHorizontal size={17} /></button>}
-          </div>)}
+    {ready && <div className="career-board">
+      {heroDate && <section className="career-hero" aria-label={`次の${heroLabel}`}>
+        <p className="career-hero-when">次の{heroLabel}<span className="career-hero-remaining">{remainingLabel(heroDate, today)}</span></p>
+        <p className="career-hero-date"><time dateTime={heroDate}>{formatDate(heroDate)}</time></p>
+        <ul className="career-hero-companies">
+          {heroItems.map(({ company: heroCompany, label }) => (
+            <li key={`${heroCompany.id}-${label}`}>
+              <button type="button" aria-haspopup="dialog" onClick={() => openDialog({ kind: "detail", id: heroCompany.id })}>{heroCompany.name}</button>
+              {heroItems.length > 1 && heroLabel === "締切・次回選考" && <span className="career-hero-type">{label}</span>}
+            </li>
+          ))}
+        </ul>
+      </section>}
+
+      <div className="career-board-toolbar">
+        <nav className="career-chips" aria-label="企業リストの切り替え">
+          {chips.map((chip) => (
+            <button key={chip.id} type="button" className={`career-chip career-list-link${activeList === chip.id ? " active" : ""}`} onClick={() => chooseList(chip.id)} aria-pressed={activeList === chip.id}>
+              <span>{chip.name}</span><span className="career-chip-count career-list-count">{chip.count}</span>
+            </button>
+          ))}
         </nav>
-        {![ALL, UNFILED].includes(activeList) && <button type="button" className="career-mobile-list-settings secondary-button" onClick={() => openDialog({ kind: "list-settings", id: activeList })}>このリストの設定</button>}
-      </aside>
-      <div className="career-main">
-        <div className="toolbar career-toolbar">
-          <label className="search-box"><Search size={18} /><span className="sr-only">企業名を検索</span><input value={query} onChange={(event) => { setQuery(event.target.value); setChecked(new Set()); }} placeholder="企業名を検索" /></label>
-          <select value={status} onChange={(event) => { setStatus(event.target.value); setChecked(new Set()); }} aria-label="選考状況で絞り込み">
-            <option value="すべて">選考状況：すべて</option>
-            {selectionStatuses.map((value) => <option key={value}>{value}</option>)}
-          </select>
-          <select value={interest} onChange={(event) => { setInterest(event.target.value); setChecked(new Set()); }} aria-label="志望度で絞り込み">
-            <option value="すべて">志望度：すべて</option>
-            {interestLevels.map((value) => <option key={value}>{value}</option>)}
-          </select>
+        <div className="career-board-actions">
+          {![ALL, UNFILED].includes(activeList) && <button type="button" className="career-board-icon-button" aria-label={`${activeName}の設定`} title="リストの設定" onClick={() => openDialog({ kind: "list-settings", id: activeList })}><MoreHorizontal size={17} /></button>}
+          <button type="button" className="career-board-icon-button" aria-label="リスト" title="リストを追加" onClick={() => openDialog({ kind: "new-list" })}><Plus size={16} /></button>
+          <button type="button" className="career-board-icon-button" aria-label={searchOpen ? "検索を閉じる" : "企業名を検索"} title="検索" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (searchOpen) { setQuery(""); setChecked(new Set()); } }}>{searchOpen ? <X size={16} /> : <Search size={16} />}</button>
+          <button type="button" className="secondary-button career-select-button" aria-pressed={selecting} onClick={() => { setSelecting(!selecting); setChecked(new Set()); setNotice(""); }}><ListFilter size={15} />{selecting ? "完了" : "選択"}</button>
         </div>
-        <div className="career-section-heading">
-          <h2>{activeName}<span>{filtered.length}社</span></h2>
-          <div className="company-list-controls">
-            <select aria-label="企業の並び順" value={sortOrder} onChange={(event) => setSortOrder(event.target.value as CompanySortOrder)}>
-              <option value="upcoming">次の予定が近い順</option>
-              <option value="default">企業名順</option>
-              <option value="deadline">応募締切順</option>
-              <option value="interest">志望度順</option>
-            </select>
-            <button type="button" className="secondary-button" disabled={!ready} aria-pressed={selecting} onClick={() => { setSelecting(!selecting); setChecked(new Set()); setNotice(""); }}><ListFilter size={16} />{selecting ? "完了" : "選択"}</button>
-          </div>
-        </div>
-        {notice && <p className="career-notice" role="status">{notice}</p>}
-        {error && !dialog && <p className="error-message" role="alert">{error}</p>}
-        {selecting && <div className="company-bulk-toolbar"><span>{selectedVisible.length}社を選択中</span><div>
-          <button type="button" className="secondary-button bulk-select-all" disabled={!filtered.length} onClick={() => setChecked(selectedVisible.length === filtered.length ? new Set() : new Set(filtered.map((company) => company.id)))}>{selectedVisible.length === filtered.length && filtered.length ? "選択をすべて解除" : "表示中をすべて選択"}</button>
-          <button type="button" className="secondary-button" disabled={!selectedVisible.length} onClick={() => openDialog({ kind: "move", ids: selectedVisible.map((company) => company.id) })}>リスト移動</button>
-          <button type="button" className="danger-button" disabled={!selectedVisible.length} onClick={() => openDialog({ kind: "bulk-delete", ids: selectedVisible.map((company) => company.id) })}>企業削除</button>
-        </div></div>}
-        {filtered.length ? <div className={`company-list-surface${selecting ? " is-selecting" : ""}`}>
-          <div className="company-list-columns" aria-hidden="true"><span>企業名</span><span>選考状況</span><span>志望度</span><span>締切</span><span>次回選考</span><span /></div>
-          {selecting ? <ul className="company-list company-selection-list" aria-label="企業を選択">{filtered.map((company) => <li key={company.id}><label className={`company-selection-row${checked.has(company.id) ? " checked" : ""}`}><input type="checkbox" className="selection-circle" aria-label={`${company.name}を選択`} checked={checked.has(company.id)} onChange={(event) => { const next = new Set(checked); if (event.target.checked) next.add(company.id); else next.delete(company.id); setChecked(next); }} /><span className="company-selection-content">{cells(company)}</span></label></li>)}</ul> :
-            <ul className="company-list" aria-label="企業一覧">{filtered.map((company) => <li key={company.id}><div className="company-list-row" onClick={() => { if (ready) openDialog({ kind: "detail", id: company.id }); }}>{cells(company)}</div></li>)}</ul>}
-        </div> : <EmptyState title={companies.length ? "該当する企業はありません" : "企業を登録しましょう"} description="検索条件を変更するか、企業を追加してください。" />}
       </div>
-    </div>
+
+      {searchOpen && <label className="search-box career-search"><Search size={18} /><span className="sr-only">企業名を検索</span><input autoFocus value={query} onChange={(event) => { setQuery(event.target.value); setChecked(new Set()); }} placeholder="企業名を検索" /></label>}
+
+      {notice && <p className="career-notice" role="status">{notice}</p>}
+      {error && !dialog && <p className="error-message" role="alert">{error}</p>}
+      {selecting && <div className="company-bulk-toolbar"><span>{selectedVisible.length}社を選択中</span><div>
+        <button type="button" className="secondary-button bulk-select-all" disabled={!filtered.length} onClick={() => setChecked(selectedVisible.length === filtered.length ? new Set() : new Set(filtered.map((company) => company.id)))}>{selectedVisible.length === filtered.length && filtered.length ? "選択をすべて解除" : "表示中をすべて選択"}</button>
+        <button type="button" className="secondary-button" disabled={!selectedVisible.length} onClick={() => openDialog({ kind: "move", ids: selectedVisible.map((company) => company.id) })}>リスト移動</button>
+        <button type="button" className="danger-button" disabled={!selectedVisible.length} onClick={() => openDialog({ kind: "bulk-delete", ids: selectedVisible.map((company) => company.id) })}>企業削除</button>
+      </div></div>}
+
+      {sections.length ? sections.map((section) => (
+        <section key={section.status} className="career-section" aria-label={`${section.status}の企業`}>
+          <h2 className="career-section-title">
+            <span className="career-section-dot" style={{ backgroundColor: selectionStatusPalette[selectionStatusColors[section.status]].color }} aria-hidden="true" />
+            {section.status}<span className="career-section-count">{section.companies.length}社</span>
+          </h2>
+          <ul className="career-cards">
+            {section.companies.map((value) => (
+              <li key={value.id}>
+                {selecting
+                  ? <label className={`company-card company-list-row company-selection-row${checked.has(value.id) ? " checked" : ""}`}>
+                      <input type="checkbox" className="selection-circle" aria-label={`${value.name}を選択`} checked={checked.has(value.id)} onChange={(event) => { const next = new Set(checked); if (event.target.checked) next.add(value.id); else next.delete(value.id); setChecked(next); }} />
+                      {cardContent(value)}
+                    </label>
+                  : <div className="company-card company-list-row" onClick={() => openDialog({ kind: "detail", id: value.id })}>{cardContent(value)}</div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )) : <EmptyState title={companies.length ? "該当する企業はありません" : "企業を登録しましょう"} description={query ? "検索条件を変更するか、企業を追加してください。" : "このリストにはまだ企業がありません。"} />}
+    </div>}
 
     {(dialog?.kind === "add" || (dialog?.kind === "edit" && company)) && <Modal title={company ? "企業情報を編集" : "企業を追加"} onClose={closeDialog}><CompanyForm key={company?.id ?? "new"} company={company} lists={lists} defaultListId={knownListIds.has(activeList) ? activeList : ""} error={error} onSubmit={saveCompany} onClose={closeDialog} /></Modal>}
 
