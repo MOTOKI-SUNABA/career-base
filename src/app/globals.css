@@ -532,6 +532,7 @@ html{background:#edf1ee}
   border:1px solid var(--line); border-radius:999px;
   background:var(--surface); color:var(--muted);
   font:inherit; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap;
+  flex:0 0 auto;
 }
 .career-board .career-chip:hover { border-color:var(--green); color:var(--green); background:var(--surface); }
 .career-board .career-chip.active { background:var(--green); border-color:var(--green); color:#fff; font-weight:700; }
@@ -595,7 +596,13 @@ html{background:#edf1ee}
   .career-cards { grid-template-columns:minmax(0,1fr); }
   .career-hero { padding:16px; }
   .career-hero-companies button { font-size:17px; }
-  .career-board-actions { margin-left:0; }
+  .career-board-toolbar { flex-direction:column; align-items:stretch; gap:8px; }
+  .career-chips {
+    flex-wrap:nowrap; overflow-x:auto; padding-bottom:2px;
+    scrollbar-width:none; -webkit-overflow-scrolling:touch;
+  }
+  .career-chips::-webkit-scrollbar { display:none; }
+  .career-board-actions { margin-left:0; justify-content:flex-end; }
   .career-board .company-card { padding:13px 14px; }
 }
 @media(pointer:coarse){
